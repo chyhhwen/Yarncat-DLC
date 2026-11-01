@@ -1,0 +1,166 @@
+/* ═══ 毛球貓 DLC：幽靈裝 ═══
+   裝法：把這個檔案放進 圖片\YarnCat\dlc（狀態視窗「系統」→「打開 DLC 資料夾」；macOS 是 ~/Pictures/YarnCat/dlc），重開毛球貓。
+   「配件」多了「幽靈裝」：貓從頭到腳罩一條白床單，挖兩個眼洞，尾巴從床單後面露出來。哪一個毛色都能穿，一年到頭都在。
+     - 閒著時偶爾飄起來，在空中慢慢飄來飄去，地上留一個小影子。
+     - 點一下幽靈貓：牠轉過來張開手「嗚～」嚇你（畫面會震一下）。
+     - 被丟出去、掉下來的時候，慢慢飄下來。
+   隔壁來的客人也穿（那邊也要裝這個 DLC）。跟萬聖節帽子一樣是配件，一次只能選一件：穿幽靈裝就不戴帽子。
+   要毛球貓 1.7.0 以上（配件能換整套外觀、有自己的動作），商店版、GitHub 版都可以。
+
+   這個檔案是 JavaScript：毛球貓開機時讀進來跑（主程式 src/index.html 的「DLC」），主程式的東西都用得到；
+   配件要提供哪些函式，見主程式的「配件」。這裡的 const、function 只有這個檔案看得到，不會跟主程式、別的 DLC 撞名。
+   測試：用瀏覽器打開主程式的 src/index.html，把這個檔案拖進視窗（會重新整理一次），按 w 換到幽靈裝、c 換毛色。
+   閒著時按 g 飄起來、b 嗚～嚇你；點一下貓也會嚇你。 */
+if (typeof wearCall !== 'function') throw new Error('要毛球貓 1.7.0 以上');   // 1.6 的配件只能戴帽子
+
+Object.assign(C, {
+  Zs: '#f4f2fa', Zd: '#d4cfe3',                        // 床單、床單的皺摺
+  Ze: '#2b2833',                                       // 挖出來的眼洞、嘴巴
+  Zk: 'rgba(30, 24, 48, 0.22)',                        // 飄起來時地上的影子
+});
+Object.assign(ZH, { haunt: '飄來飄去', ghostBoo: '嗚～嚇你' });
+Object.assign(RATE, { haunt: 12, ghostBoo: 99 });
+const OWN = ['haunt', 'ghostBoo'];
+const FLOAT = 8;                                       // 飄起來離地多高
+const SLOW = 1;                                        // 掉下來最快多快（慢慢飄下來）
+let lift = 0;                                          // 現在飄多高（姿勢、點擊範圍、影子都照這個）
+let landing = false;                                   // 飄到了，正在降落
+
+/* ═══ 床單：照每個姿勢的輪廓罩上去 ═══
+   主程式的姿勢是一堆長方形，這裡先拆成一格一格：
+     - 床單的寬：身體、頭這些大塊的（5 寬、4 高以上，加上疊在牠們上面的小塊）從最左到最右，左右再多一格當裙擺。
+       尾巴、腳這些細的不算，所以尾巴會露在外面。
+       正面的姿勢（被拎起來、嗚～嚇你）每一塊都算：舉起來的手也罩在床單裡。
+     - 每一直排從大塊的最上面（加上耳朵：床單上兩個小尖角）一路蓋到腳底，腳就藏起來了。底下的邊是一缺一缺的破布邊，飄的時候會流動。
+     - 床單底下的東西（腳、肚子的白毛、原本的眼睛）不畫；露在外面的（尾巴）照原樣。最後挖兩個眼洞。
+   找不到頭的姿勢（翻肚、DLC 的臥推……）一樣罩，只是沒有眼洞。 */
+const at = (x, y) => x + ',' + y;
+function cells(rects) {                                // 一格一格：Map(座標 → [x, y, 顏色])，後畫的蓋掉先畫的
+  const m = new Map();
+  for (const [x, y, w, h, c] of rects) for (let i = 0; i < w; i++) for (let j = 0; j < h; j++) m.set(at(x + i, y + j), [x + i, y + j, c]);
+  return m;
+}
+function runs(list) {                                  // 一格一格併回長方形：同一列相鄰、同顏色的併成一條
+  const px = [...list].sort((a, b) => a[1] - b[1] || a[0] - b[0]), out = [];
+  for (const [x, y, c] of px) {
+    const r = out[out.length - 1];
+    if (r && r[1] === y && r[0] + r[2] === x && r[4] === c) r[2]++; else out.push([x, y, 1, 1, c]);
+  }
+  return out;
+}
+function sheetOver([parts, det], who) {
+  const side = sideHead(parts), head = side || frontHead(parts);
+  const big = side || !head ? parts.filter(([, , w, h]) => w >= 5 && h >= 4) : parts.slice();
+  if (!big.length) return null;
+  for (let more = true; more;) {                       // 疊在大塊上面的小塊（拱起來的背、炸起來的毛）也算：一層疊一層
+    more = false;
+    for (const p of parts) {
+      if (big.includes(p)) continue;
+      const [x, y, w, h] = p;
+      if (big.some(([bx, by, bw]) => y + h === by && x < bx + bw && x + w > bx)) { big.push(p); more = true; }
+    }
+  }
+  const ears = head ? parts.filter(([x, y, w, h]) => y + h === head[1] && x >= head[0] && x + w <= head[0] + head[2]) : [];
+  let x0 = Infinity, x1 = -Infinity, bottom = -Infinity;
+  for (const [x, , w] of big) { x0 = Math.min(x0, x); x1 = Math.max(x1, x + w - 1); }
+  for (const [, y, , h] of parts) bottom = Math.max(bottom, y + h - 1);
+  const top = {};
+  for (const [, [x, y]] of cells([...big, ...ears])) top[x] = Math.min(top[x] ?? Infinity, y);
+  const flow = who === 'cat' && OWN.includes(cat.state) ? Math.floor(cat.t / 8) : 0;   // 飄著、嚇人時破布邊往後流
+  const sheet = new Set(), under = {};                 // under：每一直排床單從哪裡開始，底下的東西（含破布邊的缺口裡）都看不到
+  for (let x = x0 - 1; x <= x1 + 1; x++) {
+    const edge = x < x0 || x > x1;                     // 左右多出來的裙擺：只有底下三格
+    const ty = edge ? bottom - 2 : top[x] ?? Math.max(top[x - 1] ?? -Infinity, top[x + 1] ?? -Infinity, bottom - 2);
+    const notch = [0, 1, 2, 1][(x - x0 + flow) % 4];   // 破布邊：一個一個小尖角
+    under[x] = ty;
+    for (let y = ty; y <= bottom - notch; y++) sheet.add(at(x, y));
+  }
+  const hidden = ([x, y]) => under[x] !== undefined && y >= under[x] && y <= bottom;   // 比床單還低的（飄起來時地上的影子）看得到
+  const P = [], D = [];
+  for (const k of sheet) { const [x, y] = k.split(',').map(Number); P.push([x, y, 'Zs']); }
+  for (const c of cells(parts).values()) if (!hidden(c)) P.push(c);   // 露在外面的尾巴
+  for (const c of cells(det).values()) if (!hidden(c)) D.push(c);
+  for (const fx of [x0 + 2, Math.round((x0 + x1) / 2), x1 - 3])   // 床單垂下來的皺摺
+    for (let y = bottom - 4; y <= bottom - 2; y++) if (sheet.has(at(fx, y)) && sheet.has(at(fx, y - 2))) D.push([fx, y, 'Zd']);
+  const det2 = runs(D);
+  if (head) {
+    const [hx, hy] = head, sleepy = who === 'cat' && cat.state === 'sleep';
+    const eyes = side ? [hx + 4, hx + 6] : [hx + 2, hx + 6], ey = hy + (side ? 2 : 3);
+    for (const ex of eyes) det2.push(sleepy ? [ex, ey + 1, 1, 1, 'Zd'] : [ex, ey, 1, 2, 'Ze']);   // 睡著了：眼洞後面閉著眼，只看到皺摺
+    if (who === 'cat' && cat.state === 'ghostBoo' && !side) det2.push([hx + 3, hy + 5, 3, 2, 'Ze']);   // 嗚～：嘴巴張得圓圓的
+  }
+  return [runs(P), det2];
+}
+
+/* ═══ 飄起來（haunt）、嗚～嚇你（ghostBoo） ═══
+   飄：慢慢升到 FLOAT 那麼高，上下輕輕晃，飄到隨便一個地方，再慢慢降下來。
+   嚇你：點一下貓（主程式的 click('cat')），轉過來面向你、舉起雙手往上一竄，畫面震一下，冒驚嘆號。
+   被拎起來放開時貓可能還在半空：嚇完就慢慢飄下來（掉下來的速度最快 SLOW）。 */
+function startHaunt() {
+  cat.target = rand(30, W - 30);
+  landing = false;
+  setState('haunt', trek(0.35));
+}
+function ghostBoo() {
+  quake = 10;
+  bang(cat.x + cat.dir * 12, cat.y - 32);
+  setState('ghostBoo', 60);
+}
+const bob = () => Math.round(lift + (lift > 2 ? Math.sin(cat.t / 18) * 1.5 : 0));
+function floating(pose) {                              // 姿勢往上飄 bob() 格，地上畫影子（貓在地上才有）
+  const h = bob(), [p, d] = pose;
+  const shadow = cat.y >= FLOOR && h > 0 ? [[-Math.round(7 - h / 3), 0, Math.round(14 - h / 1.5), 1, 'Zk']] : [];
+  return [shift(p, 0, -h), [...shift(d, 0, -h), ...shadow]];
+}
+
+WEAR.ghost = {
+  name: '幽靈裝',
+  dress: (pose, coat, who) => sheetOver(pose, who),
+  pose(f) {
+    if (cat.state === 'haunt') return floating(standPose(0));   // 腳藏在床單裡，不用走
+    if (cat.state === 'ghostBoo') return floating(booPose());
+    return null;
+  },
+  box() {
+    const x = cat.x, y = cat.y - bob();
+    if (cat.state === 'haunt') return { x0: x - 12, y0: y - 18, x1: x + 13, y1: y + 1 };
+    if (cat.state === 'ghostBoo') return { x0: x - 10, y0: y - 24, x1: x + 10, y1: y + 1 };
+    return null;
+  },
+  idle() {                                             // 偶爾飄起來
+    if (cat.energy < 30 || cat.perch || cat.in || cat.y < FLOOR || Math.random() >= 0.25) return false;
+    startHaunt();
+    return true;
+  },
+  click(kind) {                                        // 點一下貓：嗚～
+    if (kind !== 'cat' || quiet) return false;
+    ghostBoo();
+    return true;
+  },
+  step() {
+    if (cat.state === 'fall' && cat.vy > SLOW) cat.vy = SLOW;   // 幽靈慢慢飄下來
+    if (!OWN.includes(cat.state)) { lift = 0; return; }
+    if (cat.state === 'ghostBoo') {
+      lift = cat.t < 10 ? cat.t * 0.6 : Math.max(0, 6 - (cat.t - 30) * 0.2);   // 往上一竄，再慢慢落下
+      if (cat.y < FLOOR) cat.y = Math.min(FLOOR, cat.y + 0.5);
+      if (cat.t > cat.dur) { lift = 0; cat.y < FLOOR ? setState('fall', 999) : setState('sit', rand(60, 120)); }
+      return;
+    }
+    if (landing) {                                     // haunt：降落
+      lift = Math.max(0, lift - FLOAT / 40);
+      if (!lift) setState('sit', rand(90, 160));
+      return;
+    }
+    lift = Math.min(FLOAT, lift + FLOAT / 40);
+    if (lift >= FLOAT && goTo(cat.target, 0.35)) landing = true;
+    if (cat.t > cat.dur) landing = true;
+  },
+  off() {                                              // 換別件、不穿了（每一格都會叫）：飄到一半就放下來
+    lift = 0;
+    if (OWN.includes(cat.state)) setState('sit', 60);
+  },
+  key(k) {                                             // 網頁版測試：g 飄起來、b 嗚～
+    if (k === 'g') startHaunt();
+    if (k === 'b') ghostBoo();
+  },
+};
