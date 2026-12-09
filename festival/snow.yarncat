@@ -1,0 +1,287 @@
+/* ═══ 毛球貓 DLC：雪球 ═══
+   裝法：把這個檔案放進 圖片\YarnCat\dlc（狀態視窗「系統」→「打開 DLC 資料夾」；macOS 是 ~/Pictures/YarnCat/dlc），重開毛球貓。
+   冬天（12 月 1 日到 2 月 28 日）才有：
+     - 地上多一堆雪（「家具」的「雪堆」可以收起來），上面放著一顆雪球（「家具」的「雪球」，收起來就不能丟了）。
+       抓起雪球甩出去丟貓：砸到了，貓嚇得炸毛跳起來，之後坐下來甩頭把身上的雪抖掉；睡覺時被砸醒，會坐起來瞪你。
+       沒砸到，雪球在地上散成一小撮雪塵，貓會壓低身體溜過去撲，再湊過去聞一聞。丟出去的雪球散掉了，雪堆上過一秒又捏好一顆。
+       點一下雪堆：馬上再捏一顆。
+     - 偶爾飄雪：小雪花從上面慢慢飄下來，在地上積成薄薄一層，貓走過去留下腳印；雪停了就慢慢融掉。
+       雪堆收起來就不下雪了。
+   是不是冬天，打開毛球貓的時候看電腦的日期決定；開著過了 2 月 28 日，要重開才會收起來。
+   要毛球貓 1.6.0 以上，商店版、GitHub 版都可以。
+
+   這個檔案是 JavaScript：毛球貓開機時讀進來跑（主程式 src/index.html 的「DLC」），主程式的東西都用得到；
+   家具要提供哪些函式，見主程式的「DLC 家具」。這裡的 const、function 只有這個檔案看得到，不會跟主程式、別的 DLC 撞名。
+   雪球做成一件家具：主程式拖、甩、重力、落地都照家具的規則走，這裡只管它什麼時候在雪堆上、什麼時候飛出去、砸到了什麼。
+   測試：用瀏覽器打開主程式的 src/index.html，把這個檔案拖進視窗（會重新整理一次）。
+   閒著時按 x 自動丟一顆雪球砸貓、v 開始或停止下雪。不是冬天也想測試，把下面的 FROM、TO 改成包含今天。 */
+if (typeof WEAR !== 'object') throw new Error('要毛球貓 1.6.0 以上');
+
+const FROM = [12, 1], TO = [2, 28];                    // 冬天：[月, 日]，頭尾兩天都算（跨年）。想整年都有就改成 [1, 1]、[12, 31]
+function inSeason(d = new Date()) {
+  const md = (d.getMonth() + 1) * 100 + d.getDate(), a = FROM[0] * 100 + FROM[1], b = TO[0] * 100 + TO[1];
+  return a <= b ? md >= a && md <= b : md >= a || md <= b;
+}
+const SEASON = inSeason();
+
+Object.assign(C, {
+  Jw: '#f4f8ff', Jb: '#c3d3ea', Jv: '#ffffff', Jp: '#9fb3d1',   // 雪、雪的陰影、亮晶晶、腳印踩下去的地方
+});
+
+/* ═══ 雪堆、雪球 ═══ */
+const RESPAWN = 60;                                    // 雪球散掉後幾格，雪堆上又捏好一顆
+const DUST_LIFE = 1200;                                // 地上的雪塵放多久融掉（20 秒）
+const MAX_DUST = 3;
+const CALM = ['sit', 'lick', 'stare', 'walk', 'rest'];   // 閒著
+const NO_HIT = ['held', 'away', 'leave', 'arrive'];    // 這些時候砸不到貓（被拎著、不在家）
+const ASLEEP = ['sleep'];
+const AIR = ['leap', 'pounce', 'clutch', 'hop', 'fall', 'spook'];   // 在空中、正在炸毛：只沾上雪，不另外反應
+
+// 雪堆：(0, 0) 是底邊正中間，一層一層往下變寬
+const PILE_P = [[-4, -9, 8, 1, 'Jw'], [-7, -8, 14, 1, 'Jw'], [-9, -7, 18, 3, 'Jw'], [-11, -4, 22, 4, 'Jw']];
+const PILE_D = [[3, -8, 4, 1, 'Jb'], [6, -7, 3, 3, 'Jb'], [7, -4, 4, 4, 'Jb'], [-10, -1, 21, 1, 'Jb'], [-3, -9, 2, 1, 'Jv'], [-7, -6, 1, 1, 'Jv']];
+const SPARKS = [[-5, -7], [1, -5], [-8, -3], [4, -2]];   // 輪流閃一下的亮點
+// 雪球：(0, 0) 是底邊正中間，圓圓的
+const BALL_P = [[-1, -4, 2, 1, 'Jw'], [-2, -3, 4, 2, 'Jw'], [-1, -1, 2, 1, 'Jw']];
+const BALL_D = [[-1, -3, 1, 1, 'Jv'], [1, -2, 1, 1, 'Jb'], [0, -1, 1, 1, 'Jb']];
+
+const pileOk = () => FURN.snowpile && FURN.snowpile.on;
+const calmCat = () => !quiet && !cat.perch && !cat.in && cat.y >= FLOOR && CALM.includes(cat.state);
+const puff = (x, y, n, sp = 1) => { for (let i = 0; i < n; i++) grit(x, y, C.Jw, rand(-0.8, 0.8) * sp, rand(-1.6, -0.4) * sp, 30); };
+const say = k => typeof note === 'function' && note(k);   // 貓咪日記（舊版的主程式沒有）
+
+/* ── 雪球（家具）：mode 'pile' 放在雪堆上、'held' 被你拿著、'fly' 甩出去了、'gone' 散掉了（wait 格後雪堆上再捏一顆） ── */
+const BALL = {
+  name: '雪球', desc: '雪堆上的雪球，抓起來甩向貓',
+  mode: 'pile', wait: 0, from: 0,                      // from：從哪一邊丟過來的（-1 左邊、1 右邊），貓會轉過去看
+  draw() {},                                           // 由雪堆畫（drawBall）：雪球先登記才會比雪堆先點到，但要畫在雪堆前面
+  hit(p) { return this.mode !== 'gone' && pileOk() && inBox(p, { x0: this.x - 3, y0: this.y - 6, x1: this.x + 3, y1: this.y + 1 }); },
+  click() { this.mode = 'pile'; return true; },        // 點一下雪球：放回雪堆上
+  step() {
+    const b = this, pile = FURN.snowpile;
+    if (!pileOk()) { b.mode = 'gone'; b.wait = 0; return; }
+    if (b.held) { b.mode = 'held'; return; }
+    if (b.mode === 'held') b.mode = 'fly';             // 放開了：飛出去（點一下的話 click 已經把它放回去了）
+    if (b.mode === 'gone') {
+      if (--b.wait <= 0) { b.mode = 'pile'; puff(pile.x, pile.y - 9, 3, 0.5); }
+      else return;
+    }
+    if (b.mode === 'pile') { b.x = pile.x; b.y = pile.y - 9; b.vx = b.vy = 0; return; }   // 擺在雪堆頂上，雪堆被搬走也跟著
+    // 飛出去了：砸到貓，或掉到地上散開
+    if (b.vx) b.from = b.vx > 0 ? -1 : 1;
+    if (!NO_HIT.includes(cat.state) && inBox({ x: b.x, y: b.y - 2 }, catBox())) return splatCat(b);
+    if (b.y >= FLOOR && Math.abs(b.vy) < 0.01) return splatFloor(b);
+  },
+  key(k) { if (k === 'x') throwAt(this); },            // 網頁版測試：x 自動丟一顆砸貓
+};
+function throwAt(b) {                                  // 從雪堆上丟一顆，40 格後落在貓的頭上
+  if (!pileOk() || b.mode === 'gone') return;
+  const T = 40, dx = cat.x - b.x, dy = (cat.y - 14) - b.y;
+  Object.assign(b, { mode: 'fly', vx: dx / T, vy: (dy - 0.5 * G * T * T) / T });
+}
+function splatCat(b) {                                 // 砸到貓了
+  puff(b.x, b.y - 2, 10, 1.2);
+  Object.assign(b, { mode: 'gone', wait: RESPAWN, vx: 0, vy: 0 });
+  say('snowball_hits');
+  cat.snowy = true;                                    // 身上沾了雪（見 over）：等閒下來再甩頭抖掉
+  if (quiet) return;                                   // 安靜模式：睡得很熟，雪沾在身上就好
+  const face = b.from || cat.dir;
+  if (ASLEEP.includes(cat.state)) { cat.dir = face; return setState('snowGlare', rand(150, 210)); }   // 被砸醒：瞪你
+  if (AIR.includes(cat.state) || cat.y < FLOOR || cat.in || cat.perch || BUSY.includes(cat.state)) return;   // 在空中、在家具上、在忙：只沾上雪
+  cat.dir = face;
+  bang(cat.x, cat.y - 30);
+  setState('spook', rand(70, 100));                    // 嚇得炸毛跳起來（主程式的 spook）
+}
+function splatFloor(b) {                               // 沒砸到：在地上散成一小撮雪塵
+  puff(b.x, FLOOR - 2, 6);
+  Object.assign(b, { mode: 'gone', wait: RESPAWN, vx: 0, vy: 0 });
+  const pile = FURN.snowpile, d = { x: clamp(Math.round(b.x), 4, W - 4), life: DUST_LIFE };
+  pile.dust.push(d);
+  if (pile.dust.length > MAX_DUST) pile.dust.shift();
+  if (calmCat() && cat.energy > 20 && Math.random() < 0.7) goDust(pile, d);   // 看到了！
+}
+
+/* ── 貓：甩頭抖雪、被砸醒瞪你、撲雪塵 ── */
+function goDust(g, d) { g.aim = d; setState('toDust', trek(0.9)); return true; }
+function stalkDust(g) {                                // 遠的時候小跑步，近了壓低身體溜過去，再一撲
+  const d = g.aim;
+  if (!d || !g.dust.includes(d) || cat.t > cat.dur) return setState('sit', 60);
+  if (wantTreat()) return goTreat();
+  let side = Math.sign(cat.x - d.x) || -cat.dir;
+  if (d.x + side * 16 < 12 || d.x + side * 16 > W - 12) side = -side;   // 貼著畫面邊邊：從另一邊撲
+  if (goTo(d.x + side * 16, Math.abs(cat.x - d.x) < 34 ? 0.4 : 0.9)) {
+    cat.dir = -side;
+    hop(d.x + side * 4, FLOOR, 7, 22, () => {          // 一撲，前掌剛好按在雪塵上
+      puff(d.x, FLOOR - 2, 8, 0.8);
+      g.dust = g.dust.filter(q => q !== d);
+      say('snow_pounces');
+      setState('snowSniff', 70);
+    });
+  }
+}
+function shakePose(f) {                                // 坐著瞇眼甩頭：頭（腳底往上 14 格以上的東西）左右甩
+  const [p, d] = sitPose(f, 'pet'), dx = [0, 1, 0, -1][Math.floor(cat.t / 3) % 4];
+  const head = r => r[1] + r[3] <= -13 ? [r[0] + dx, r[1], r[2], r[3], r[4]] : r;
+  return [p.map(head), d.map(head)];
+}
+function glarePose(f) {                                // 坐起來瞪你，頭上一個生氣的十字
+  const [p, d] = sitPose(f, 'stare');
+  return [p, [...d, [9, -27, 1, 3, 'R'], [8, -26, 3, 1, 'R']]];
+}
+
+/* ── 下雪：雪花從上面飄下來，落地積在 depth（每一行積了多少，≥ 0.5 就畫一格雪）；print 是踩過的腳印 ── */
+const sky = { on: false, left: 0, cd: rand(3600, 10800), flakes: [], depth: new Float32Array(0), print: new Uint8Array(0), px: null, alt: 0 };
+function fitSky() {                                    // 畫面寬度變了：重新配（積雪就清掉）
+  const n = Math.ceil(W) + 1;
+  if (sky.depth.length !== n) { sky.depth = new Float32Array(n); sky.print = new Uint8Array(n); }
+}
+function startSnow(on) {
+  sky.on = on;
+  if (on) sky.left = rand(5400, 10800);                // 下個 1.5～3 分鐘
+  else sky.cd = rand(10800, 27000);                    // 3～7.5 分鐘後再下
+}
+function stepSky() {
+  fitSky();
+  if (sky.on) { if (--sky.left <= 0) startSnow(false); }
+  else if (--sky.cd <= 0) startSnow(true);
+  if (sky.on && sky.flakes.length < 90 && Math.random() < W / 2400)   // 螢幕越寬雪花越多
+    sky.flakes.push({ x: rand(0, W), y: -2, v: rand(0.2, 0.4), ph: rand(0, 6.3) });
+  const dep = sky.depth, pr = sky.print;
+  sky.flakes = sky.flakes.filter(f => {
+    f.y += f.v; f.ph += 0.03; f.x += Math.sin(f.ph) * 0.15;
+    if (f.y < FLOOR - 1) return true;
+    const c = Math.round(f.x);                         // 落地：積在這一行，兩旁也沾一點
+    for (const [dc, a] of [[0, 0.35], [-1, 0.12], [1, 0.12]]) {
+      const k = c + dc;
+      if (k < 0 || k >= dep.length) continue;
+      dep[k] = Math.min(2, dep[k] + a);
+      if (pr[k] && Math.random() < 0.3) pr[k] = 0;     // 腳印慢慢被新雪蓋掉
+    }
+    return false;
+  });
+  if (!sky.on) for (let k = 0; k < dep.length; k++) if (dep[k] > 0) dep[k] = Math.max(0, dep[k] - (0.6 + ((k * 7919) % 13) / 13 * 0.8) / 9000);   // 雪停了：每一行融得快慢不太一樣
+  // 腳印：貓在地上走，每走 5 格踩一個（左右腳輪流，偏前偏後一點）
+  if (cat.y >= FLOOR && !cat.in && !['held', 'away', 'hop', 'fall'].includes(cat.state)) {
+    if (sky.px === null) sky.px = cat.x;
+    if (Math.abs(cat.x - sky.px) >= 5) {
+      sky.px = cat.x; sky.alt ^= 1;
+      const c = Math.round(cat.x + (sky.alt ? 4 : -3));
+      for (const k of [c, c + 1]) if (k >= 0 && k < dep.length && dep[k] >= 0.5) pr[k] = 1;
+    }
+  } else sky.px = null;
+}
+function drawSky() {
+  const dep = sky.depth, pr = sky.print;
+  for (let k = 0; k < dep.length; k++) {               // 地上的積雪：一格，積得厚的地方兩格
+    if (dep[k] < 0.5) continue;
+    ctx.fillStyle = pr[k] ? C.Jp : C.Jw;
+    ctx.fillRect(k, FLOOR - 1, 1, 1);
+    if (dep[k] >= 1.5 && !pr[k]) ctx.fillRect(k, FLOOR - 2, 1, 1);
+  }
+  ctx.fillStyle = C.Jv;
+  ctx.globalAlpha = 0.85;
+  for (const f of sky.flakes) ctx.fillRect(Math.round(f.x), Math.round(f.y), 1, 1);
+  ctx.globalAlpha = 1;
+}
+
+/* ── 雪堆（家具）：主程式的「DLC 家具」會叫這些（this 就是這堆雪） ── */
+const PILE = {
+  name: '雪堆', desc: '從上面拿雪球丟貓；收起來就不下雪',
+  // t：雪堆自己的時鐘（亮點閃）；shake：還要晃幾格；dust：地上的雪塵 { x, life }；aim：貓正要撲哪一撮
+  t: 0, shake: 0, dust: [], aim: null,
+  draw() {
+    const g = this, x = Math.round(g.x) + (g.shake ? (g.shake % 4 < 2 ? -1 : 1) : 0), y = Math.round(g.y);
+    drawSky();
+    const det = [...PILE_D], s = SPARKS[Math.floor(g.t / 50) % SPARKS.length];
+    if (g.t % 50 < 12) det.push([s[0], s[1], 1, 1, 'Jv']);
+    drawRects(x, y, PILE_P, det);
+    for (const d of g.dust) {                          // 雪塵：沒有黑邊的一小撮，快融掉時變淡
+      ctx.globalAlpha = Math.min(1, d.life / 120);
+      drawRects(d.x, FLOOR, [], [[-2, -1, 5, 1, 'Jw'], [-1, -2, 3, 1, 'Jw'], [1, -1, 1, 1, 'Jb']]);
+      ctx.globalAlpha = 1;
+    }
+    const b = FURN.snowball;
+    if (b && b.on && b.mode !== 'gone') drawRects(Math.round(b.x), Math.round(b.y), BALL_P, BALL_D);
+  },
+  hit(p) { return inBox(p, { x0: this.x - 11, y0: this.y - 10, x1: this.x + 10, y1: this.y + 1 }); },
+  click() {                                            // 點一下雪堆：馬上捏一顆雪球
+    const b = FURN.snowball;
+    this.shake = 8;
+    puff(this.x, this.y - 9, 4, 0.6);
+    if (b && b.mode === 'gone') { b.mode = 'pile'; b.wait = 0; }
+    return true;
+  },
+  idle() {                                             // 貓閒著：地上有雪塵，有時候過去撲
+    const g = this;
+    if (quiet || cat.perch || cat.in || cat.energy <= 30 || !g.dust.length || Math.random() > 0.3) return false;
+    return goDust(g, g.dust[Math.floor(Math.random() * g.dust.length)]);
+  },
+  step() {
+    const g = this;
+    g.t++;
+    g.shake = Math.max(0, g.shake - 1);
+    stepSky();
+    for (const d of g.dust) d.life--;
+    g.dust = g.dust.filter(d => d.life > 0);
+    switch (cat.state) {
+      case 'toDust': return stalkDust(g);
+      case 'snowGlare':                                // 瞪夠了：坐著，等一下就甩頭
+        if (cat.t > cat.dur) setState('sit', rand(30, 60));
+        return;
+      case 'snowShake':
+        if (cat.t % 6 === 0 && cat.t <= 36) grit(cat.x + cat.dir * 3, cat.y - 20, C.Jw, rand(-1.2, 1.2), rand(-1.4, -0.6), 24);   // 雪甩出去
+        if (cat.t === 30) cat.snowy = false;
+        if (cat.t > cat.dur) setState('lick', rand(90, 150));   // 抖完舔一舔毛
+        return;
+      case 'snowSniff':
+        if (cat.t > cat.dur) setState('sit', rand(60, 120));
+        return;
+    }
+    // 身上有雪：閒下來就甩頭抖掉（安靜模式先不抖，等醒來）
+    if (cat.snowy && !quiet && !cat.in && CALM.includes(cat.state)) setState('snowShake', 48);
+  },
+  pose(f) {
+    switch (cat.state) {
+      case 'toDust': {
+        const d = this.aim;
+        return d && Math.abs(cat.x - d.x) < 34 ? crouchPose(f, true) : standPose(f);
+      }
+      case 'snowGlare': return glarePose(f);
+      case 'snowShake': return shakePose(f);
+      case 'snowSniff': return eatPose(f, true);
+      default: return null;
+    }
+  },
+  box() {
+    const x = cat.x, y = cat.y;
+    if (['snowGlare', 'snowShake'].includes(cat.state)) return { x0: x - 14, y0: y - 23, x1: x + 11, y1: y + 1 };
+    if (cat.state === 'snowSniff') return { x0: x - 19, y0: y - 18, x1: x + 19, y1: y + 1 };
+    return null;
+  },
+  over() {                                             // 身上沾了雪：頭頂、背上幾團白白的（照現在的姿勢找頭在哪）
+    if (!cat.snowy || cat.in) return null;
+    const [parts] = currentPose(), h = sideHead(parts) || frontHead(parts);
+    if (!h) return null;
+    const [hx, hy] = h, det = [[hx + 2, hy, 4, 1, 'Jw'], [hx + 3, hy + 1, 2, 1, 'Jw'], [hx + 1, hy - 1, 2, 1, 'Jw']];
+    if (sideHead(parts)) det.push([hx - 8, hy + 6, 3, 1, 'Jw'], [hx - 4, hy + 7, 2, 1, 'Jw']);   // 側面：背上也沾到
+    return [[], det];
+  },
+  off() {                                              // 收起來了：雪塵、雪花、積雪都收掉，身上的雪也不見
+    for (const d of this.dust) poof(d.x, FLOOR - 2);
+    Object.assign(this, { dust: [], aim: null, shake: 0 });
+    sky.flakes = []; sky.depth.fill(0); sky.print.fill(0); sky.on = false; sky.cd = rand(3600, 10800);
+    cat.snowy = false;
+  },
+  key(k) { if (k === 'v') startSnow(!sky.on); },       // 網頁版測試：v 開始或停止下雪
+};
+
+/* ═══ 登記：冬天才有。雪球先登記，點擊時比雪堆先點到 ═══ */
+if (SEASON) {
+  Object.assign(ZH, { toDust: '去撲雪塵', snowSniff: '聞雪', snowGlare: '被雪球砸醒，瞪你', snowShake: '甩頭抖掉身上的雪' });
+  Object.assign(RATE, { toDust: 9, snowSniff: 7, snowGlare: 30, snowShake: 99 });   // 99：動畫自己算，不靠 frame
+  BUSY.push('snowGlare', 'snowShake');                 // 瞪你、抖雪的時候，丟毛球、換玩具都不理
+  HALF.snowball = 3; TOP.snowball = 5;
+  HALF.snowpile = 12; TOP.snowpile = 10;
+  FURN.snowball = BALL;
+  FURN.snowpile = PILE;
+}
