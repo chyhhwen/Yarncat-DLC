@@ -1,0 +1,474 @@
+/* ═══ 毛球貓 DLC：聖誕節 ═══
+   裝法：把這個檔案放進 圖片\YarnCat\dlc（狀態視窗「系統」→「打開 DLC 資料夾」；macOS 是 ~/Pictures/YarnCat/dlc），重開毛球貓。
+   這些一年到頭都在：
+     - 「毛色」多了「雪白」：一身雪白、淡淡的冰藍色斑紋、金色眼睛。
+     - 「配件」多了「聖誕節裝扮」，每一隻貓都戴（狀態視窗「配件」可以拿掉）。不同毛色戴不一樣的：
+       藍灰聖誕帽、橘貓麋鹿角、黑白賓士小精靈帽、雪白冬青花圈；別的 DLC 的毛色也會配一件（黑貓紅綠圍巾、老大聖誕帽、健身小精靈帽）。
+       隔壁來的客人也戴（那邊也要裝這個 DLC）。
+   聖誕節期間（12 月 1 日到 12 月 31 日）再多這些：
+     - 地上多一棵聖誕樹（「家具」可以收起來），彩色小燈一閃一閃。點一下，樹下掉出一份禮物（最多 3 份），貓會跑過去用前掌拆，
+       拆開了蓋子飛起來、彩色紙屑噴出來。
+     - 地上多一個禮物盒（「家具」可以收起來），每一隻貓都會鑽進去躲，偶爾頂開蓋子從縫裡偷看，眼睛跟著游標轉。
+       摸摸禮物盒或點一下，牠就頂飛蓋子蹦出來嚇你；把貓丟進去，牠就躲在裡面。沒有貓的時候點一下，蓋子跳一下。
+   是不是聖誕節，打開毛球貓的時候看電腦的日期決定；開著過了 12 月 31 日，要重開才會收起來。
+   要毛球貓 1.6.0 以上，商店版、GitHub 版都可以。
+
+   這個檔案是 JavaScript：毛球貓開機時讀進來跑（主程式 src/index.html 的「DLC」），主程式的東西都用得到；
+   配件、家具要提供哪些函式，見主程式的「配件」「DLC 家具」。這裡的 const、function 只有這個檔案看得到，不會跟主程式、別的 DLC 撞名。
+   測試：用瀏覽器打開主程式的 src/index.html，把這個檔案拖進視窗（會重新整理一次），按 c 換毛色看每一件配件、w 拿掉或戴上。
+   閒著時按 n 從聖誕樹掉一份禮物、m 躲進禮物盒。不是聖誕節也想測試，把下面的 FROM、TO 改成包含今天。 */
+if (typeof WEAR !== 'object') throw new Error('要毛球貓 1.6.0 以上');   // 1.5 的主程式還不能加配件
+
+const FROM = [12, 1], TO = [12, 31];                   // 聖誕節期間：[月, 日]，頭尾兩天都算。想整年都有就改成 [1, 1]、[12, 31]
+function inSeason(d = new Date()) {
+  const md = (d.getMonth() + 1) * 100 + d.getDate(), a = FROM[0] * 100 + FROM[1], b = TO[0] * 100 + TO[1];
+  return a <= b ? md >= a && md <= b : md >= a || md <= b;   // 跨年的期間（例如 [12, 20] 到 [1, 5]）也算得對
+}
+const SEASON = inSeason();
+
+Object.assign(C, {
+  Nr: '#d63a3f', Nl: '#f2716a', Nd: '#a3262c',          // 紅：聖誕帽、圍巾、禮物盒；亮面、陰影
+  Nw: '#f7f5ee', Ns: '#d6d2c6',                         // 白色的絨毛、絨毛的陰影
+  Ng: '#3e9a4d', Nh: '#6cc770', Nk: '#276b35',          // 綠：小精靈帽、圍巾的條紋、花圈、聖誕樹；亮面、陰影
+  Ny: '#ffd34d', Nv: '#fff3b0', No: '#d9a21f',          // 金：鈴鐺、緞帶、星星；最亮的地方、陰影
+  Nb: '#8a5a32', Nc: '#b48150',                         // 麋鹿角、亮面
+  Nt: '#7a4a26', Nq: '#5b8fe0', Nu: '#a9c8ff',          // 樹幹；藍色的禮物、小燈
+  Nx: '#2a1712',                                        // 禮物盒裡面暗暗的
+});
+Object.assign(COATS, {
+  snow: { F: '#f4f5f9', D: '#dde1ec', W: '#ffffff', G: '#e7b43c' },   // 雪白：冰藍色的淡斑紋、金色眼睛（健身貓是米白、藍眼睛）
+});
+Object.assign(COAT_NAMES, { snow: '雪白' });
+
+/* ═══ 聖誕節裝扮（配件，每一隻貓都戴，一年到頭都在） ═══
+   不同毛色戴不一樣的（DRESS_OF）；沒寫到的毛色（以後別的 DLC 加的）照代號挑一件，同一個毛色每次都一樣。
+   怎麼戴由主程式決定（見主程式的「配件」）：側臉戴 side、正面的臉戴 front，翻肚躺著時掉在地上。
+   圍巾不是戴在頭頂，是圍在下巴底下（y 是正的）。 */
+// 每一件：side 戴在側臉上，(0, 0) 是頭的左上角，面向右；front 戴在正面的臉上，(0, 0) 是臉的左上角。各是 [parts, det]
+const DRESS = {
+  santa: {                                             // 聖誕帽：白色絨毛帽沿，紅色的帽子往後（左邊）垂，尾巴一顆白絨球；正面往右垂
+    side: [[[-1, -2, 10, 2, 'Nw'], [0, -4, 8, 2, 'Nr'], [1, -6, 5, 2, 'Nr'], [-1, -7, 4, 1, 'Nr'], [-3, -8, 3, 2, 'Nw']],
+      [[-1, -1, 10, 1, 'Ns'], [5, -4, 1, 1, 'Nl'], [4, -6, 1, 1, 'Nl'], [-3, -7, 1, 1, 'Ns']]],
+    front: [[[-1, -2, 11, 2, 'Nw'], [0, -4, 9, 2, 'Nr'], [2, -6, 6, 2, 'Nr'], [6, -7, 4, 1, 'Nr'], [9, -8, 3, 2, 'Nw']],
+      [[-1, -1, 11, 1, 'Ns'], [3, -4, 1, 1, 'Nl'], [4, -6, 1, 1, 'Nl'], [11, -7, 1, 1, 'Ns']]],
+  },
+  antlers: {                                           // 麋鹿角：咖啡色髮箍上兩支分叉的角
+    side: [[[0, -2, 8, 1, 'Nb'], [1, -5, 1, 3, 'Nb'], [0, -7, 1, 2, 'Nb'], [2, -8, 1, 3, 'Nb'], [6, -5, 1, 3, 'Nb'], [7, -7, 1, 2, 'Nb'], [5, -8, 1, 3, 'Nb']],
+      [[1, -4, 1, 1, 'Nc'], [6, -4, 1, 1, 'Nc'], [2, -8, 1, 1, 'Nc'], [5, -8, 1, 1, 'Nc']]],
+    front: [[[0, -2, 9, 1, 'Nb'], [1, -5, 1, 3, 'Nb'], [0, -7, 1, 2, 'Nb'], [2, -8, 1, 3, 'Nb'], [7, -5, 1, 3, 'Nb'], [8, -7, 1, 2, 'Nb'], [6, -8, 1, 3, 'Nb']],
+      [[1, -4, 1, 1, 'Nc'], [7, -4, 1, 1, 'Nc'], [2, -8, 1, 1, 'Nc'], [6, -8, 1, 1, 'Nc']]],
+  },
+  elf: {                                               // 小精靈帽：紅色帽沿，綠色的尖帽子，尖端往後捲、掛一顆金鈴鐺
+    side: [[[-1, -2, 10, 2, 'Nr'], [0, -4, 8, 2, 'Ng'], [2, -6, 5, 2, 'Ng'], [3, -7, 2, 1, 'Ng'], [1, -8, 2, 1, 'Ng'], [-1, -9, 2, 2, 'Ny']],
+      [[-1, -2, 10, 1, 'Nl'], [4, -5, 1, 1, 'Nh'], [-1, -9, 1, 1, 'Nv']]],
+    front: [[[-1, -2, 11, 2, 'Nr'], [0, -4, 9, 2, 'Ng'], [2, -6, 5, 2, 'Ng'], [4, -7, 2, 1, 'Ng'], [6, -8, 2, 1, 'Ng'], [8, -9, 2, 2, 'Ny']],
+      [[-1, -2, 11, 1, 'Nl'], [3, -5, 1, 1, 'Nh'], [8, -9, 1, 1, 'Nv']]],
+  },
+  wreath: {                                            // 冬青花圈：一圈綠葉戴在頭上，幾顆紅果子，後腦勺（正面是右邊）綁一個紅蝴蝶結
+    side: [[[-1, -2, 10, 2, 'Ng'], [0, -3, 1, 1, 'Ng'], [3, -3, 2, 1, 'Ng'], [7, -3, 1, 1, 'Ng'], [-3, -4, 2, 2, 'Nr'], [-3, -2, 1, 2, 'Nr']],
+      [[0, -1, 2, 1, 'Nk'], [4, -1, 2, 1, 'Nk'], [8, -1, 1, 1, 'Nk'], [1, -2, 1, 1, 'Nr'], [5, -2, 1, 1, 'Nr'], [7, -1, 1, 1, 'Nr'], [3, -3, 1, 1, 'Nh']]],
+    front: [[[-1, -2, 11, 2, 'Ng'], [0, -3, 1, 1, 'Ng'], [4, -3, 2, 1, 'Ng'], [8, -3, 1, 1, 'Ng'], [9, -4, 3, 2, 'Nr'], [10, -2, 1, 2, 'Nr']],
+      [[0, -1, 2, 1, 'Nk'], [5, -1, 2, 1, 'Nk'], [1, -2, 1, 1, 'Nr'], [4, -1, 1, 1, 'Nr'], [7, -2, 1, 1, 'Nr'], [4, -3, 1, 1, 'Nh'], [10, -4, 1, 1, 'Nl']]],
+  },
+  scarf: {                                             // 紅綠圍巾：圍在下巴底下，尾巴從脖子後面垂下來，末端白色流蘇
+    side: [[[0, 6, 7, 2, 'Nr'], [0, 8, 2, 3, 'Nr']],
+      [[2, 6, 1, 2, 'Ng'], [5, 6, 1, 2, 'Ng'], [0, 9, 2, 1, 'Ng'], [0, 10, 2, 1, 'Nw']]],
+    front: [[[0, 7, 9, 2, 'Nr'], [6, 9, 2, 3, 'Nr']],
+      [[2, 7, 1, 2, 'Ng'], [5, 7, 1, 2, 'Ng'], [6, 10, 2, 1, 'Ng'], [6, 11, 2, 1, 'Nw']]],
+  },
+};
+const DRESS_OF = { gray: 'santa', orange: 'antlers', tuxedo: 'elf', snow: 'wreath', witch: 'scarf', boss: 'santa', gym: 'elf' };
+const DRESS_ORDER = ['santa', 'antlers', 'elf', 'wreath', 'scarf'];   // 沒寫到的毛色：照代號算一個數字挑
+function dressFor(coat) {
+  let k = DRESS_OF[coat];
+  if (!k) {
+    let h = 0;
+    for (const c of String(coat)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    k = DRESS_ORDER[h % DRESS_ORDER.length];
+  }
+  // 圍巾圍在下巴底下：萬聖節的南瓜燈把配件掛在南瓜蒂上，圍巾掛上去會跑到南瓜的臉上，躲在南瓜燈裡時就不戴
+  if (k === 'scarf' && coat === myCoat && cat.in === 'pumpkin' && cat.state === 'lurk') return null;
+  return DRESS[k];
+}
+
+/* ═══ 聖誕樹（家具，聖誕節期間才有） ═══
+   三層綠色的樹、頂上一顆星星、紅色的盆子，彩色小燈輪流亮。
+   點一下：從樹上掉下一份禮物（最多 3 份還沒拆的），落地彈一下。閒著的貓看到了就跑過去，坐在旁邊用前掌撥（toGift → unwrap），
+   撥個 3～5 下就拆開了：蓋子飛起來、彩色紙屑噴出來；拆開的空盒子放一會兒就收掉。禮物在地上就是地上的，搬走聖誕樹不會跟著走。 */
+const MAX_GIFTS = 3;
+const OPEN_LIFE = 600;                                 // 拆開的空盒子放多久收掉（10 秒）
+const GIFT_COLORS = [['Nr', 'Ny'], ['Ng', 'Nr'], ['Nq', 'Nw']];   // [包裝紙, 緞帶]
+const CONFETTI = ['Nr', 'Ny', 'Ng', 'Nq', 'Nw', 'Nl'];
+const CALM = ['sit', 'lick', 'stare', 'walk', 'rest'];   // 閒著：看到禮物掉下來會跑過去
+
+// 樹：(0, 0) 是底邊正中間。三層，每一層一列一列往下變寬
+const TREE_P = [[-4, -3, 8, 3, 'Nr'], [-1, -4, 2, 1, 'Nt'], [-1, -31, 3, 1, 'Ny'], [0, -32, 1, 4, 'Ny']];   // 盆子、樹幹、星星
+const TREE_D = [[-4, -3, 8, 1, 'Nl'], [-4, -1, 8, 1, 'Nd']];
+for (const [y0, n, w0] of [[-27, 7, 2], [-21, 8, 6], [-14, 10, 8]]) {   // [第一列的 y, 幾列, 第一列多寬]
+  for (let i = 0; i < n; i++) {
+    const w = w0 + 2 * i, x = -w / 2;
+    TREE_P.push([x, y0 + i, w, 1, 'Ng']);
+    if (w >= 6) TREE_D.push([x + w - 2, y0 + i, 2, 1, 'Nk']);   // 右邊暗一點
+    if (i % 2 && w >= 6) TREE_D.push([x + 1, y0 + i, 1, 1, 'Nh']);   // 左邊亮一點
+  }
+}
+const LIGHTS = [[-4, -24], [3, -22], [-5, -18], [1, -17], [7, -15], [-6, -11], [-2, -9], [5, -8], [10, -6], [-11, -6]];
+const LIGHT_COLORS = ['Nr', 'Ny', 'Nu', 'Nl'];
+
+const settled = p => p.landed && p.y >= FLOOR && !p.vy && Math.abs(p.vx) < 0.15;   // 停在地上了：可以拆
+const near = p => Math.abs(p.x - cat.x) < 26;          // 近了：壓低身體慢慢靠過去
+const unopened = g => g.gifts.filter(p => p.open < 0);
+const calmCat = () => !quiet && !cat.perch && !cat.in && cat.y >= FLOOR && cat.energy > 20 && CALM.includes(cat.state);
+const shine = (x, y) => typeof sparkle === 'function' ? sparkle(x, y) : grit(x, y, '#fff4c2');   // 亮晶晶（舊版的主程式沒有 sparkle）
+
+function addGift(g) {                                  // 從樹上掉下一份禮物
+  if (unopened(g).length >= MAX_GIFTS) { g.shake = 12; return; }   // 樹下滿了：樹晃一下
+  const [c, r] = GIFT_COLORS[g.kinds++ % GIFT_COLORS.length];
+  const s = Math.random() < 0.5 ? -1 : 1;
+  const p = { x: g.x + s * rand(3, 8), y: g.y - 14, vx: s * rand(0.1, 0.3), vy: -rand(0.6, 1.2), c, r,   // 輕輕掉下來，停在樹下
+    landed: false, open: -1, hits: 0, need: Math.round(rand(3, 5)), shake: 0 };
+  g.gifts.push(p);
+  g.shake = 8;
+  note('gifts');
+  if (calmCat()) goGift(g, p);                         // 看到了！
+}
+function moveGift(p) {
+  if (p.open >= 0) p.open++;
+  p.shake = Math.max(0, p.shake - 1);
+  p.vy += G; p.x += p.vx; p.y += p.vy;
+  if (p.y >= FLOOR) {
+    p.y = FLOOR;
+    if (p.vy > 1) { p.vy = -p.vy * 0.3; if (!p.landed) grit(p.x, FLOOR - 1, C[p.r]); }   // 落地彈一下
+    else p.vy = 0;
+    p.vx *= 0.85;
+    if (Math.abs(p.vx) < 0.03) p.vx = 0;
+    p.landed = true;
+  }
+  if (p.x < 5) { p.x = 5; p.vx = Math.abs(p.vx) * 0.5; }
+  if (p.x > W - 5) { p.x = W - 5; p.vx = -Math.abs(p.vx) * 0.5; }
+}
+function openGift(g, p) {                              // 拆開了：蓋子飛起來，彩色紙屑噴出來
+  p.open = 0;
+  for (let i = 0; i < 12; i++) grit(p.x, p.y - 6, C[CONFETTI[i % CONFETTI.length]], rand(-1.1, 1.1), rand(-2.4, -1.2), 50);
+  shine(p.x, p.y - 12);
+  note('gift_opens');
+  cat.energy -= 2;
+  setState('sit', rand(90, 150));                      // 坐下來看著紙屑飄下來
+}
+function goGift(g, p) { g.aim = p; setState('toGift', trek(0.9)); return true; }
+function chaseGift(g) {                                // 走到禮物旁邊坐下來拆；禮物還在掉、還在滑，就盯著它看
+  const p = g.aim;
+  if (!p || !g.gifts.includes(p) || p.open >= 0 || cat.t > cat.dur) return setState('sit', 60);
+  if (wantTreat()) return goTreat();                   // 有貓條！
+  if (!settled(p) && near(p)) { cat.dir = Math.sign(p.x - cat.x) || cat.dir; return; }
+  let side = Math.sign(cat.x - p.x) || -cat.dir;
+  if (p.x + side * 11 < 12 || p.x + side * 11 > W - 12) side = -side;   // 禮物貼著畫面邊邊：從另一邊拆
+  if (goTo(p.x + side * 11, near(p) ? 0.4 : 0.9) && settled(p)) {
+    cat.dir = -side;
+    setState('unwrap', 28);
+  }
+}
+function unwrap(g) {                                   // 坐著用前掌撥緞帶：前半舉起來，第 14 格拍下去
+  const p = g.aim;
+  if (!p || !g.gifts.includes(p) || p.open >= 0) return setState('sit', 60);
+  if (cat.t === 14) {
+    if (Math.abs(p.x - (cat.x + cat.dir * 9)) >= 7) return setState('toGift', trek(0.9));   // 禮物被撥遠了：再走過去
+    p.hits++; p.shake = 8;
+    for (let i = 0; i < 2; i++) grit(p.x, p.y - 7, C[p.r], cat.dir * rand(0.2, 0.6), rand(-0.8, -0.3), 16);   // 緞帶沙沙響
+    cat.energy -= 1;
+    if (p.hits >= p.need) return openGift(g, p);
+  }
+  if (cat.t > cat.dur) setState(quiet ? 'sit' : 'unwrap', 28);   // 還沒拆開：再撥一下
+}
+function drawGift(p) {                                 // 一份禮物：(x, y) 是底邊正中間
+  const fade = p.open < 0 ? 1 : Math.min(1, (OPEN_LIFE - p.open) / 60);
+  if (fade <= 0) return;
+  const x = Math.round(p.x) + (p.shake ? (p.shake % 4 < 2 ? -1 : 1) : 0), y = Math.round(p.y);
+  ctx.globalAlpha = fade;
+  if (p.open < 0) {
+    drawRects(x, y, [[-3, -5, 7, 5, p.c], [-4, -7, 9, 2, p.c], [-2, -9, 2, 2, p.r], [1, -9, 2, 2, p.r]],
+      [[0, -5, 1, 5, p.r], [0, -7, 1, 2, p.r], [-4, -7, 9, 1, 'W']]);   // 緞帶、蓋子上的反光
+  } else {
+    drawRects(x, y, [[-3, -5, 7, 5, p.c]], [[-2, -5, 5, 1, 'Nx'], [0, -4, 1, 4, p.r]]);   // 打開的空盒子
+    if (p.open < 40) {                                 // 蓋子往上飛、往旁邊歪，慢慢淡掉
+      ctx.globalAlpha = 1 - p.open / 40;
+      drawRects(x + Math.round(p.open / 8), y - 7 - Math.round(p.open * 0.5), [[-4, 0, 9, 2, p.c]], [[0, 0, 1, 2, p.r]]);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* ── 主程式的「DLC 家具」會叫這些（this 就是這棵聖誕樹） ── */
+const XMAS_TREE = {
+  name: '聖誕樹', desc: '點一下，樹下多一份禮物給貓拆',
+  // t：樹自己的時鐘（小燈）；shake：還要晃幾格；kinds：下一份輪到哪個顏色；aim：貓正在拆哪一份
+  // gifts：地上的禮物 { x, y, vx, vy, c 包裝紙, r 緞帶, landed, open 拆開幾格了（-1 還沒拆）, hits 撥了幾下, need 要撥幾下才拆開, shake }
+  t: 0, shake: 0, kinds: 0, aim: null, gifts: [],
+  draw() {
+    const g = this, x = Math.round(g.x) + (g.shake ? (g.shake % 4 < 2 ? -1 : 1) : 0), y = Math.round(g.y);
+    const det = [...TREE_D], k = Math.floor(g.t / 40);
+    LIGHTS.forEach(([lx, ly], i) => det.push([lx, ly, 1, 1, LIGHT_COLORS[(i + k) % LIGHT_COLORS.length]]));
+    if (g.t % 90 < 45) det.push([0, -31, 1, 1, 'Nv']);   // 星星一閃一閃
+    drawRects(x, y, TREE_P, det);
+    for (const p of g.gifts) drawGift(p);
+  },
+  hit(p) { return inBox(p, { x0: this.x - 13, y0: this.y - 32, x1: this.x + 12, y1: this.y + 1 }); },
+  click() { addGift(this); return true; },
+  idle() {                                             // 貓閒著：樹下有還沒拆的禮物，就去拆
+    const g = this;
+    if (quiet || cat.perch || cat.in || cat.energy <= 30) return false;
+    const p = unopened(g).filter(settled).sort((a, b) => Math.abs(a.x - cat.x) - Math.abs(b.x - cat.x))[0];
+    return !!p && Math.random() < 0.5 && goGift(g, p);
+  },
+  step() {
+    const g = this;
+    g.t++;
+    g.shake = Math.max(0, g.shake - 1);
+    for (const p of g.gifts) moveGift(p);
+    const gone = g.gifts.filter(p => p.open >= OPEN_LIFE);
+    if (gone.length) g.gifts = g.gifts.filter(p => p.open < OPEN_LIFE);
+    if (cat.state === 'toGift') chaseGift(g);
+    else if (cat.state === 'unwrap') unwrap(g);
+  },
+  pose(f) {
+    switch (cat.state) {
+      case 'toGift': {                                 // 遠的時候小跑步過去；近了，禮物還在動就坐著盯，停了就壓低身體靠過去
+        const p = this.aim;
+        if (!p || !near(p)) return standPose(f);
+        return settled(p) ? crouchPose(f, true) : sitPose(f, 'stare');
+      }
+      case 'unwrap': return sitPose(cat.t < 14 ? 0 : 1, 'swipe');
+      default: return null;
+    }
+  },
+  box() {
+    const x = cat.x, y = cat.y;
+    if (cat.state === 'unwrap') return { x0: x - 14, y0: y - 23, x1: x + 11, y1: y + 1 };
+    return null;
+  },
+  off() {                                              // 收起來了：地上的禮物也收掉
+    for (const p of this.gifts) poof(p.x, p.y - 3);
+    Object.assign(this, { gifts: [], aim: null, shake: 0 });
+  },
+  key(k) { if (k === 'n') addGift(this); },            // 網頁版測試：n 從樹上掉一份禮物
+};
+
+/* ═══ 禮物盒（家具，聖誕節期間才有，每一隻貓都會躲） ═══
+   一個綁著金緞帶的大紅禮物盒。跟萬聖節的南瓜燈一樣，跟紙箱輪流躲（見 goGiftBox 上面）：壓低身體溜到旁邊，頂開蓋子跳進去（toGiftBox）。
+   躲在裡面（giftHide）時偶爾把蓋子頂起一條縫，眼睛從縫裡往外看、跟著游標轉；睏了就在裡面睡。躲夠了自己跳出來；毛球滾過去就撲出來抓；
+   摸摸盒子、點一下，就頂飛蓋子蹦出來嚇你（giftBoo），跳出來炸毛（主程式的 spook）。點一下沒有貓的禮物盒：蓋子跳一下，叮叮噹。
+   貓在裡面時 cat.in 是 'giftbox'，盒子再畫一次蓋在貓前面（over），所以看起來在盒子裡面。
+   貓在裡面時把盒子拎起來：貓露出來，嚇一跳。 */
+const RIM = 16;                                        // 蓋子頂離地多高
+let rubbing = { x: null, dir: 0, flips: 0, last: 0 };  // 摸盒子：游標在盒子上左右來回（跟主程式摸紙箱一樣，來回兩次就蹦出來）
+
+// 禮物盒：(0, 0) 是底邊正中間，不分左右
+const BOX_P = [[-10, -13, 20, 13, 'Nr']];
+const BOX_D = [[-10, -13, 20, 1, 'Nd'], [-10, -1, 20, 1, 'Nd'], [-1, -13, 1, 13, 'Nv'], [0, -13, 1, 13, 'Ny']];   // 蓋子底下的陰影、底邊、直的緞帶
+const LID_P = [[-11, -16, 22, 3, 'Nr'], [-5, -19, 4, 3, 'Ny'], [1, -19, 4, 3, 'Ny'], [-1, -18, 2, 2, 'No']];   // 蓋子、蝴蝶結
+const LID_D = [[-11, -16, 22, 1, 'Nl'], [-1, -16, 2, 3, 'Ny'], [-4, -18, 2, 1, 'No'], [2, -18, 2, 1, 'No']];
+const EYES = [-5, 3];                                  // 從縫裡偷看時兩隻眼睛在哪（2×2）
+
+const dragged = g => g.held && (!drag || drag.obj !== g || drag.moved >= 1.5);   // 真的被拖走了（按下去還沒怎麼動，可能只是點一下）
+const ready = g => FURN.giftbox === g && g.on && !dragged(g) && g.y >= FLOOR;    // 好好擺在地上：貓可以躲進去、待在裡面
+const shakeX = g => Math.round(g.x) + (g.shake ? (g.shake % 4 < 2 ? -1 : 1) : 0);
+const inside = () => cat.in === 'giftbox';
+const lurking = () => inside() && cat.state === 'giftHide';
+const napping = () => quiet || cat.energy < 30;
+const lidLift = g => g.pop < 0 ? 0 : Math.round(g.popH * Math.sin(Math.PI * Math.min(1, g.pop / 30)));   // 蓋子被頂起來多高
+function peekUp() {                                    // 躲著時把蓋子頂起幾格偷看（最多 4）：5 秒一輪，後面 1.3 秒頂著
+  if (!lurking() || napping()) return 0;
+  const k = cat.t % 300;
+  return k < 200 ? 0 : k < 204 ? k - 200 : k < 280 ? 4 : Math.max(0, 284 - k);
+}
+const roomy = (g, s, d) => g.x + s * d >= 12 && g.x + s * d <= W - 12 ? s : -s;   // 盒子 s 那一邊 d 格的地方站得下嗎
+
+/* 禮物盒的畫面：[parts, det]，相對於底邊正中間。draw 墊在最底下畫一次；貓在裡面時 over 再畫一次蓋在貓前面（front）。
+   貓正在進出（跳進來、蹦出來、掉進來）時，前面那層不畫蓋子：蓋子被貓頂開了，畫在貓後面（draw 那一次），才不會疊在貓身上 */
+function giftRects(g, front = false) {
+  const up = Math.max(lidLift(g), peekUp());
+  const parts = [...BOX_P], det = [...BOX_D];
+  const top = !front || lurking();
+  if (top) { parts.push(...shift(LID_P, 0, -up)); det.push(...shift(LID_D, 0, -up)); }
+  if (up && up <= 6 && top) {                          // 蓋子和盒子之間的縫：裡面暗暗的（蹦出來時蓋子飛很高，中間是空的，不塗）
+    det.push([-9, -13 - up, 18, up, 'Nx']);
+    if (lurking() && up >= 4) {                        // 眼睛跟著游標轉，偶爾眨眼
+      const r = mouse.x > g.x + 3 ? 1 : mouse.x < g.x - 4 ? 0 : (cat.t >> 6) % 2;
+      for (const ex of EYES) {
+        if (cat.t % 60 >= 56) det.push([ex, -15, 2, 1, 'E']);
+        else det.push([ex, -16, 2, 2, 'G'], [ex + r, -16, 1, 2, 'E']);
+      }
+    }
+  }
+  return [parts, det];
+}
+
+/* ── 貓：溜進去、躲著、蹦出來、跳出來 ── */
+/* 什麼時候躲：跟紙箱共用主程式的 boxCD（跟萬聖節的南瓜燈一樣）。計時到了先擲骰子，這一輪躲紙箱還是禮物盒（turn），一般的貓一半一半，雪白七成選禮物盒；
+   輪到禮物盒就把 boxCD 壓在 2，主程式就不會去紙箱，等貓閒下來問家具時再過來。紙箱收起來了，禮物盒就自己計時（cd）。 */
+const GIFT_TURN = { snow: 0.7 };                       // 輪到躲起來時選禮物盒的機率（沒寫的毛色是 0.5）
+function goGiftBox(g) {
+  g.turn = null; g.cd = rand(10800, 21600);            // 紙箱收起來時：下一次 3～6 分鐘後
+  boxCD = rand(10800, 21600);                          // 紙箱的計時重新開始，跟主程式躲完紙箱一樣
+  setState('toGiftBox', trek(0.45));
+  return true;
+}
+function sneak(g) {                                    // 偷偷摸摸溜到盒子旁邊，頂開蓋子跳進去
+  if (!ready(g)) return setState('sit', 60);
+  const side = roomy(g, Math.sign(cat.x - g.x) || 1, 20);
+  if (goTo(g.x + side * 20, 0.45)) {
+    cat.dir = -side; cat.in = 'giftbox';
+    Object.assign(g, { pop: 0, popH: 6 });
+    hop(g.x, g.y, 16, 30, () => {
+      if (!ready(g) || Math.abs(cat.x - g.x) > 3) return tumble();   // 跳到一半盒子被搬走了
+      note('giftbox_hides');
+      setState('giftHide', rand(2400, 4800));          // 躲個 40～80 秒
+    });
+  } else if (cat.t > cat.dur) setState('sit', 60);
+}
+function hide(g) {                                     // 躲在盒子裡；睏了（或安靜模式）就在裡面睡
+  cat.x = g.x; cat.y = g.y;
+  const nap = napping();
+  cat.energy = Math.min(100, cat.energy + (nap ? 0.15 : 0.005));
+  if (!nap && cat.t % 240 === 120 && Math.random() < 0.6) g.shake = 14;
+  if (!nap && cat.t > 120 && toy === 'ball' && Math.hypot(ball.vx, ball.vy) > 0.8 && Math.abs(ball.x - g.x) < 36) return pop(g, ball.x, false);   // 毛球滾過去：撲出來抓
+  if (!nap && rubbed(g)) return pop(g, mouse.x, true);
+  if (!quiet && (cat.t > cat.dur || (!nap && wantTreat()))) {   // 躲夠了自己出來；有貓條也出來（往貓條那邊跳）
+    if (wantTreat()) cat.dir = Math.sign(treat.x - g.x) || cat.dir;
+    cat.dir = roomy(g, cat.dir, 22);
+    Object.assign(g, { pop: 0, popH: 6 });
+    hop(g.x + cat.dir * 22, FLOOR, 12, 28, () => { cat.in = null; setState('sit', rand(60, 120)); });
+  }
+}
+function rubbed(g) {                                   // 游標在盒子上左右來回摸兩次了嗎（每次換方向間隔 0.7 秒內才算連續）
+  const p = mouse, r = rubbing;
+  if (drag || !g.hit(p)) { rubbing = { x: null, dir: 0, flips: 0, last: 0 }; return false; }   // 拖著東西經過不算摸
+  let done = false;
+  if (r.x !== null && Math.abs(p.x - r.x) >= 1) {
+    const s = Math.sign(p.x - r.x), now = performance.now();
+    if (r.dir && s !== r.dir) {
+      r.flips = now - r.last < 700 ? r.flips + 1 : 1;
+      r.last = now;
+      if (r.flips >= 2) { r.flips = 0; done = true; }
+    }
+    r.dir = s;
+  }
+  r.x = p.x;
+  return done;
+}
+// 碰！頂飛蓋子蹦出來：摸了、點了是嚇你（scare），毛球滾過去是撲出來抓
+function pop(g, toward, scare) {
+  cat.dir = Math.sign(toward - g.x) || cat.dir;
+  cat.in = 'giftbox'; cat.x = g.x; cat.y = g.y;
+  Object.assign(g, { scare, pop: 0, popH: scare ? 14 : 8, shake: 16 });
+  if (scare) { quake = 12; note('giftbox_boos'); }
+  bang(g.x + cat.dir * 11, g.y - 40);
+  setState('giftBoo', scare ? 46 : 10);
+}
+function rise(g) {                                     // 蹦出來、舉高雙手定格一下，再跳出來
+  cat.x = g.x;
+  cat.y = g.y - Math.round(13 * Math.sin(Math.min(1, cat.t / 6) * Math.PI / 2));
+  if (cat.t < cat.dur) return;
+  cat.dir = roomy(g, cat.dir, 24);
+  hop(g.x + cat.dir * 24, FLOOR, 8, 24, () => {
+    cat.in = null;
+    if (g.scare) setState('spook', rand(70, 100)); else setState('stare', rand(10, 20));
+  });
+}
+
+/* ── 主程式的「DLC 家具」會叫這些（this 就是這個禮物盒） ── */
+const GIFT_BOX = {
+  name: '禮物盒', desc: '貓會鑽進去躲，點一下蹦出來',
+  // cd：紙箱收起來時，還有幾格貓才想自己來躲（第一次 1～3 分鐘後）；shake：還要晃幾格
+  // pop：蓋子被頂開後過了幾格（-1 沒在頂）、popH 頂多高；scare：這次蹦出來是不是嚇人；turn：這一輪躲紙箱還是禮物盒（'box'、'gift'，還沒擲是 null）
+  cd: rand(3600, 10800), shake: 0, pop: -1, popH: 0, scare: false, turn: null,
+  draw() {
+    const g = this, [p, d] = giftRects(g);
+    drawRects(shakeX(g), Math.round(g.y), p, d, 1, coatPal(myCoat));   // 用這隻貓的顏色表：縫裡是牠的眼睛顏色
+    if (lurking() && napping()) drawZ(shakeX(g) + 9, Math.round(g.y) - 20);   // 在裡面睡著了
+  },
+  hit(p) { return inBox(p, { x0: this.x - 12, y0: this.y - 20, x1: this.x + 11, y1: this.y + 1 }); },
+  click() {                                            // 點一下：貓躲在裡面就蹦出來嚇你，不然蓋子跳一下
+    const g = this;
+    if (lurking()) { if (!quiet) pop(g, drag && drag.obj === g ? drag.x0 : mouse.x, true); }   // 往點的那一邊撲
+    else if (inside()) g.shake = 10;                   // 正在跳進跳出：晃一下就好
+    else {
+      Object.assign(g, { pop: 0, popH: 3, shake: 8 });
+      for (let i = 0; i < 3; i++) grit(g.x + rand(-4, 4), g.y - RIM - 3, C.Ny, rand(-0.6, 0.6), rand(-1.4, -0.8), 24);   // 叮叮噹
+    }
+    return true;
+  },
+  idle() {                                             // 貓閒著：時間到了就溜進來躲（累了也會來，在裡面睡，跟紙箱一樣）
+    const g = this;
+    if (quiet || cat.perch || cat.in) return false;
+    const due = box.on ? g.turn === 'gift' : !g.cd;    // 這一輪輪到禮物盒了；紙箱收起來時看自己的計時
+    return due && ready(g) && goGiftBox(g);
+  },
+  step() {
+    const g = this;
+    g.cd = Math.max(0, g.cd - 1); g.shake = Math.max(0, g.shake - 1);
+    if (g.pop >= 0 && ++g.pop > 30) g.pop = -1;
+    // 輪流躲（見 goGiftBox 上面）：紙箱的計時剩不到一格就擲骰子；輪到禮物盒時壓住紙箱的計時；主程式去躲紙箱了，這一輪就結束
+    if (!box.on || cat.state === 'toBox') g.turn = null;
+    else if (boxCD > 0 && boxCD <= 1 && !g.turn) g.turn = Math.random() < (GIFT_TURN[myCoat] || 0.5) ? 'gift' : 'box';
+    if (g.turn === 'gift' && ready(g) && boxCD < 2) boxCD = 2;
+    // 貓從上面掉進盒子：就躲在裡面（跟丟進紙箱一樣）
+    if (cat.state === 'fall' && !cat.in && ready(g) && cat.vy > 0 && Math.abs(cat.x - g.x) < 7 && cat.y >= g.y - RIM && cat.y - cat.vy <= g.y - RIM + 6) {
+      cat.in = 'giftbox';
+      Object.assign(g, { pop: 0, popH: 5 });
+    }
+    if (inside()) {
+      if (cat.state === 'hop' || cat.state === 'fall') return;   // 跳進跳出、掉進來的時候交給主程式
+      if (dragged(g)) {                                // 盒子被拎起來了：貓露出來，嚇一跳
+        cat.in = null; cat.y = FLOOR;
+        bang(cat.x, cat.y - 26);
+        return setState('spook', rand(70, 100));
+      }
+      if (cat.state === 'giftHide') return hide(g);
+      if (cat.state === 'giftBoo') return rise(g);
+      if (['sit', 'sleep'].includes(cat.state)) { cat.x = g.x; cat.y = g.y; return setState('giftHide', rand(1800, 3600)); }   // 掉進來了、安靜模式叫牠睡：就在裡面待著
+      return tumble();
+    }
+    if (cat.state === 'toGiftBox') sneak(g);
+  },
+  pose(f) {
+    switch (cat.state) {
+      case 'toGiftBox': return crouchPose(f, true);
+      case 'giftHide': return [[], []];                // 整隻縮在盒子裡看不到
+      case 'giftBoo': return booPose();
+      case 'hop': {                                    // 跳進盒子的後半段：縮成一團掉進去（撲跳的姿勢比盒子寬，頭和尾巴會從兩邊露出來）
+        const j = cat.jump;
+        return inside() && j && Math.abs(j.x1 - this.x) < 2 && j.y1 >= this.y && cat.t > cat.dur * 0.55 ? sleepPose(0) : null;
+      }
+      default: return null;
+    }
+  },
+  box() {
+    const x = cat.x, y = cat.y;
+    if (cat.state === 'giftHide') return { x0: 1, y0: 1, x1: 0, y1: 0 };   // 躲起來了：點到的是盒子
+    if (cat.state === 'giftBoo') return { x0: x - 9, y0: y - 24, x1: x + 9, y1: y + 1 };
+    return null;
+  },
+  over() {                                             // 貓在盒子裡（跳進去、躲著、蹦出來、掉進來）：盒子再畫一次，蓋在貓前面
+    if (!inside()) return null;
+    const g = this, [p, d] = giftRects(g, true);
+    const dx = shakeX(g) - Math.round(cat.x), dy = Math.round(g.y) - Math.round(cat.y);
+    // over 會照貓面向哪邊左右翻過來畫；盒子不翻，所以面向左的時候先翻一次
+    const place = ([x, y, w, h, c]) => [cat.dir > 0 ? x + dx : -x - w - dx, y + dy, w, h, c];
+    return [p.map(place), d.map(place)];
+  },
+  off() { Object.assign(this, { pop: -1, shake: 0, turn: null }); },   // 收起來了（貓在裡面的話，主程式會讓牠掉出來）
+  key(k) { if (k === 'm' && ready(this)) goGiftBox(this); },   // 網頁版測試：m 躲進禮物盒
+};
+
+/* ═══ 登記：配件一年到頭都在，聖誕節期間才有聖誕樹、禮物盒 ═══ */
+WEAR.christmas = { name: '聖誕節裝扮', hat: dressFor };
+if (SEASON) {
+  Object.assign(ZH, { toGift: '去拆禮物', unwrap: '拆禮物', toGiftBox: '溜進禮物盒', giftHide: '躲在禮物盒裡', giftBoo: '從禮物盒蹦出來嚇你' });
+  Object.assign(RATE, { toGift: 9, unwrap: 99, toGiftBox: 12, giftHide: 10, giftBoo: 99 });   // 99：動畫自己算，不靠 frame
+  BUSY.push('giftHide', 'giftBoo');                    // 躲著、蹦出來的時候，丟毛球、換玩具都不理
+  HALF.xmastree = 14; TOP.xmastree = 33;
+  HALF.giftbox = 12; TOP.giftbox = 20;
+  FURN.xmastree = XMAS_TREE;
+  FURN.giftbox = GIFT_BOX;
+}
